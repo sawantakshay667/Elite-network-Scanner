@@ -33,10 +33,10 @@ jobs:
         with:
           packages: ""
 
-      - name: Install Android SDK Platform 37 (if missing)
+      - name: Install Android SDK Platform 36 (if missing)
         run: |
           yes | sdkmanager --licenses >/dev/null
-          sdkmanager "platform-tools" "platforms;android-37"
+          sdkmanager "platform-tools" "platforms;android-36"
 
       - name: Restore or generate debug keystore
         run: |
