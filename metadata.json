@@ -1,0 +1,6 @@
+{
+  "name": "Elite Network Scanner Pro",
+  "description": "Enterprise LAN discovery, hotel IT asset register, CCTV monitoring, network diagnostics, security audit, and offline-first reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
