@@ -30,11 +30,13 @@ jobs:
 
       - name: Setup Android SDK & accept licenses
         uses: android-actions/setup-android@v3
+        with:
+          packages: ""
 
       - name: Install Android SDK Platform 37 (if missing)
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-37" || true
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-37"
 
       - name: Restore or generate debug keystore
         run: |
