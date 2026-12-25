@@ -6,13 +6,13 @@ import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.ConnectException
@@ -133,7 +133,11 @@ class LanScannerEngine(
             return@channelFlow
         }
 
-        val targetIps = buildTargetIpList(info.localIp, info.prefixLength)
+        val targetIps = buildTargetIpList(
+            localIp = info.localIp,
+            gatewayIp = info.gatewayIp,
+            prefixLength = info.prefixLength,
+        )
         if (targetIps.isEmpty()) {
             send(
                 ScanProgress(
@@ -148,12 +152,18 @@ class LanScannerEngine(
 
         val targetSet = targetIps.toHashSet()
         val total = targetIps.size
+        val isLargeSubnet = total > 512
         val effectiveTimeout = timeoutMs.coerceIn(180, 1000)
         val emittedIps = ConcurrentHashMap.newKeySet<String>()
         val multicastHints = ConcurrentHashMap<String, MutableList<MulticastHint>>()
         val neighborMap = ConcurrentHashMap<String, String>()
         val scannedCounter = AtomicInteger(0)
         val foundCounter = AtomicInteger(0)
+        val scanScopeNote = if (info.prefixLength < 16) {
+            "/${info.prefixLength} network (scoped to local /16: $total hosts)"
+        } else {
+            "${info.subnetCidr} ($total hosts)"
+        }
 
         send(
             ScanProgress(
@@ -161,7 +171,7 @@ class LanScannerEngine(
                 progress = 0.02f,
                 scannedHosts = 0,
                 totalHosts = total,
-                statusMessage = "Waking LAN via SSDP, mDNS & UDP broadcast…",
+                statusMessage = "Waking $scanScopeNote via SSDP, mDNS & broadcast…",
                 arpAccessible = false,
             )
         )
@@ -177,7 +187,7 @@ class LanScannerEngine(
                     runMdnsDiscovery(targetSet, multicastHints)
                 }
                 launch(Dispatchers.IO) {
-                    sendUdpWakeUpSweep(targetIps)
+                    sendUdpWakeUpSweep(targetIps, info.localIp, info.prefixLength)
                 }
             }
 
@@ -190,20 +200,30 @@ class LanScannerEngine(
             send(
                 ScanProgress(
                     isRunning = true,
-                    progress = 0.08f,
+                    progress = 0.06f,
                     scannedHosts = 0,
                     totalHosts = total,
-                    statusMessage = "Probing ${info.subnetCidr} via ICMP, TCP RST, NetBIOS & mDNS…",
+                    statusMessage = "Scanning $scanScopeNote — local /24 first…",
                     arpAccessible = arpAccessible,
                 )
             )
 
-            // Phase 3: High-concurrency multi-probe host sweep (Angry IP Scanner style)
-            val semaphore = Semaphore(concurrency.coerceIn(8, 64))
+            // Phase 3: Fixed worker pool sweep across the ENTIRE Wi-Fi subnet (zero excess coroutine allocations)
+            val workerCount = if (isLargeSubnet) 64 else concurrency.coerceIn(8, 64)
+            val emitEvery = when {
+                total > 8000 -> 32
+                total > 1000 -> 16
+                else -> 4
+            }
+            val cursor = AtomicInteger(0)
             coroutineScope {
-                targetIps.forEach { ip ->
+                repeat(workerCount) {
                     launch(Dispatchers.IO) {
-                        semaphore.withPermit {
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val idx = cursor.getAndIncrement()
+                            if (idx >= total) break
+                            val ip = targetIps[idx]
                             val isLocal = ip == info.localIp
                             val isGateway = ip == info.gatewayIp
                             val host = if (isLocal) {
@@ -226,6 +246,7 @@ class LanScannerEngine(
                                     hints = multicastHints[ip].orEmpty(),
                                     isGateway = isGateway,
                                     timeoutMs = effectiveTimeout,
+                                    isLargeSubnet = isLargeSubnet,
                                 )
                             }
 
@@ -237,16 +258,20 @@ class LanScannerEngine(
                                 null
                             }
                             val found = foundCounter.get()
-                            if (emitted != null || scanned % 4 == 0 || scanned == total) {
+                            if (emitted != null || scanned % emitEvery == 0 || scanned == total) {
                                 send(
                                     ScanProgress(
                                         isRunning = true,
-                                        progress = (0.08f + 0.87f * (scanned.toFloat() / total.toFloat())).coerceIn(0f, 0.96f),
+                                        progress = (0.06f + 0.90f * (scanned.toFloat() / total.toFloat())).coerceIn(0f, 0.96f),
                                         scannedHosts = scanned,
                                         totalHosts = total,
                                         currentIp = ip,
                                         foundCount = found,
-                                        statusMessage = if (emitted != null) "Found ${emitted.ipAddress} (${emitted.discoveryMethod})" else "Scanning $ip ($scanned/$total)",
+                                        statusMessage = if (emitted != null) {
+                                            "Found ${emitted.ipAddress} (${emitted.discoveryMethod})"
+                                        } else {
+                                            "Scanning ${info.subnetCidr}: $ip ($scanned/$total)"
+                                        },
                                         latestHost = emitted,
                                         arpAccessible = arpAccessible,
                                     )
@@ -328,6 +353,7 @@ class LanScannerEngine(
         hints: List<MulticastHint>,
         isGateway: Boolean,
         timeoutMs: Int,
+        isLargeSubnet: Boolean,
     ): DiscoveredHost? {
         val openPorts = linkedSetOf<Int>()
         val methods = linkedSetOf<String>()
@@ -354,8 +380,9 @@ class LanScannerEngine(
         }
 
         // 1. Fast TCP Ping (connect OR TCP RST / ECONNREFUSED — Angry IP Scanner TCPPinger technique)
-        val fastProbeTimeout = timeoutMs.coerceIn(180, 320)
-        for (port in fastDiscoveryPorts) {
+        val discoveryPorts = if (isLargeSubnet) listOf(80, 443) else fastDiscoveryPorts
+        val fastProbeTimeout = if (isLargeSubnet) timeoutMs.coerceIn(140, 210) else timeoutMs.coerceIn(180, 320)
+        for (port in discoveryPorts) {
             val res = tcpPing(ip, port, fastProbeTimeout)
             if (res.alive) {
                 alive = true
@@ -376,9 +403,11 @@ class LanScannerEngine(
             }
         }
 
-        // 3. Direct NetBIOS Name Service (UDP 137) wildcard query — finds Windows, Samba, NAS, printers + MAC
-        if (!alive || hostname.isBlank() || !isValidMac(macAddress)) {
-            val nb = queryNetbios(ip, timeoutMs.coerceIn(220, 420))
+        // 3. Direct NetBIOS Name Service (UDP 137) wildcard query
+        //    - On small subnets, probe dead hosts too; on large subnets (/20 etc.), run for confirmed hosts
+        //      to keep full-subnet sweeps fast while still capturing real hostnames + MACs.
+        if ((!isLargeSubnet && !alive) || (alive && (hostname.isBlank() || !isValidMac(macAddress)))) {
+            val nb = queryNetbios(ip, timeoutMs.coerceIn(200, 380))
             if (nb != null) {
                 alive = true
                 methods.add("NetBIOS")
@@ -388,8 +417,8 @@ class LanScannerEngine(
             }
         }
 
-        // 4. InetAddress.isReachable fallback
-        if (!alive) {
+        // 4. InetAddress.isReachable fallback (skip redundant timeout on large subnets after ICMP already failed)
+        if (!alive && !isLargeSubnet) {
             val start = System.nanoTime()
             val reach = try {
                 withTimeoutOrNull(timeoutMs.toLong() + 120L) {
@@ -626,12 +655,31 @@ class LanScannerEngine(
         return out.toByteArray()
     }
 
-    private fun sendUdpWakeUpSweep(targetIps: List<String>) {
+    private fun sendUdpWakeUpSweep(targetIps: List<String>, localIp: String, prefixLength: Int) {
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket().apply { broadcast = true }
             val payload = byteArrayOf(0x00)
-            targetIps.forEach { ip ->
+            // Send to real subnet directed broadcast + limited broadcast first
+            val ipLong = NetworkInfoProvider.ipToLong(localIp)
+            if (ipLong != null) {
+                val effectivePrefix = prefixLength.coerceIn(16, 30)
+                val mask = (0xFFFFFFFFL shl (32 - effectivePrefix)) and 0xFFFFFFFFL
+                val network = ipLong and mask
+                val broadcast = network or (mask.inv() and 0xFFFFFFFFL)
+                val bcastIps = linkedSetOf(
+                    NetworkInfoProvider.longToIp(broadcast),
+                    "255.255.255.255"
+                )
+                bcastIps.forEach { bIp ->
+                    try {
+                        socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName(bIp), 137))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            // Send fast unicast wake-up to the prioritized first 512 IPs (local /24 + adjacent hosts)
+            targetIps.take(512).forEach { ip ->
                 try {
                     val addr = InetAddress.getByName(ip)
                     socket.send(DatagramPacket(payload, payload.size, addr, 137))
@@ -808,17 +856,46 @@ class LanScannerEngine(
     private fun isValidMac(mac: String): Boolean =
         mac.length == 17 && mac != "00:00:00:00:00:00"
 
-    private fun buildTargetIpList(localIp: String, prefixLength: Int): List<String> {
+    private fun buildTargetIpList(
+        localIp: String,
+        gatewayIp: String,
+        prefixLength: Int,
+    ): List<String> {
         val ipLong = NetworkInfoProvider.ipToLong(localIp) ?: return emptyList()
-        // For huge hotel subnets (e.g., /16 or /20), safely focus on the device's /24 segment (254 hosts)
-        val effectivePrefix = prefixLength.coerceIn(24, 30)
+        // Follow the actual Wi-Fi subnet mask (e.g., /20 = 4,094 hosts, /21 = 2,046, /22 = 1,022, /24 = 254).
+        // Safety ceiling at /16 (65,534 hosts) to prevent exhausting device memory on /8–/15 networks.
+        val effectivePrefix = prefixLength.coerceIn(16, 30)
         val mask = (0xFFFFFFFFL shl (32 - effectivePrefix)) and 0xFFFFFFFFL
         val network = ipLong and mask
         val broadcast = network or (mask.inv() and 0xFFFFFFFFL)
-        val hostCount = (broadcast - network - 1).coerceIn(0, 510)
-        return (1..hostCount).map { offset ->
-            NetworkInfoProvider.longToIp(network + offset)
+        val totalUsable = (broadcast - network - 1).coerceIn(0, 65_534)
+
+        val local24Network = ipLong and 0xFFFFFF00L
+        val local24Broadcast = local24Network or 0xFFL
+        val ordered = ArrayList<String>(totalUsable.toInt())
+        val added = HashSet<Long>(totalUsable.toInt())
+
+        // 1. Prioritize gateway and local IP so key infrastructure shows immediately
+        val gwLong = NetworkInfoProvider.ipToLong(gatewayIp)
+        if (gwLong != null && gwLong in (network + 1) until broadcast && added.add(gwLong)) {
+            ordered.add(NetworkInfoProvider.longToIp(gwLong))
         }
+        if (ipLong in (network + 1) until broadcast && added.add(ipLong)) {
+            ordered.add(localIp)
+        }
+
+        // 2. Scan the device's own /24 block next for instant nearby-device discovery
+        val localStart = maxOf(network + 1, local24Network + 1)
+        val localEnd = minOf(broadcast - 1, local24Broadcast - 1)
+        for (addr in localStart..localEnd) {
+            if (added.add(addr)) ordered.add(NetworkInfoProvider.longToIp(addr))
+        }
+
+        // 3. Scan every remaining IP across the full Wi-Fi subnet (all remaining /24 blocks in a /20, etc.)
+        for (addr in (network + 1) until broadcast) {
+            if (added.add(addr)) ordered.add(NetworkInfoProvider.longToIp(addr))
+        }
+        return ordered
     }
 
     private fun inferVendorFromHint(hintText: String, hostname: String): String {
