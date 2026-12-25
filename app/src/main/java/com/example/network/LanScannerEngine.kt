@@ -1,13 +1,11 @@
 package com.example.network
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,10 +50,10 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
     fun scanSubnet(
         timeoutMs: Int = 350,
         concurrency: Int = 32,
-    ): Flow<ScanProgress> = flow {
+    ): Flow<ScanProgress> = channelFlow {
         val info = networkInfoProvider.readLiveNetworkInfo()
         if (!info.isConnected || info.localIp == "Unavailable") {
-            emit(
+            send(
                 ScanProgress(
                     isRunning = false,
                     completed = false,
@@ -63,11 +61,11 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                     error = "Connect to a Wi-Fi or Ethernet LAN to discover local devices."
                 )
             )
-            return@flow
+            return@channelFlow
         }
 
         if (info.transportType == "Cellular") {
-            emit(
+            send(
                 ScanProgress(
                     isRunning = false,
                     completed = false,
@@ -75,12 +73,12 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                     error = "LAN discovery requires a Wi-Fi or Ethernet connection."
                 )
             )
-            return@flow
+            return@channelFlow
         }
 
         val targetIps = buildTargetIpList(info.localIp, info.prefixLength)
         if (targetIps.isEmpty()) {
-            emit(
+            send(
                 ScanProgress(
                     isRunning = false,
                     completed = false,
@@ -88,14 +86,14 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                     error = "Invalid local IPv4 address (${info.localIp})."
                 )
             )
-            return@flow
+            return@channelFlow
         }
 
         val arpMap = readArpNeighborTable()
         val arpAccessible = arpMap.isNotEmpty()
         val total = targetIps.size
 
-        emit(
+        send(
             ScanProgress(
                 isRunning = true,
                 progress = 0f,
@@ -110,14 +108,9 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
         val foundCounter = AtomicInteger(0)
         val semaphore = Semaphore(concurrency.coerceIn(8, 64))
 
-        // Always include local device + gateway immediately
-        val resultsChannel = kotlinx.coroutines.channels.Channel<ScanProgress>(
-            capacity = kotlinx.coroutines.channels.Channel.UNLIMITED
-        )
-
         coroutineScope {
-            val job = targetIps.map { ip ->
-                async(Dispatchers.IO) {
+            targetIps.forEach { ip ->
+                launch(Dispatchers.IO) {
                     semaphore.withPermit {
                         val isLocal = ip == info.localIp
                         val isGateway = ip == info.gatewayIp
@@ -146,7 +139,7 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                         val scanned = scannedCounter.incrementAndGet()
                         val found = if (host != null) foundCounter.incrementAndGet() else foundCounter.get()
                         if (host != null || scanned % 6 == 0 || scanned == total) {
-                            resultsChannel.trySend(
+                            send(
                                 ScanProgress(
                                     isRunning = true,
                                     progress = scanned.toFloat() / total.toFloat(),
@@ -163,27 +156,10 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                     }
                 }
             }
-
-            // Launch drain collector while probes run
-            val collector = async {
-                for (update in resultsChannel) {
-                    emit(update)
-                }
-            }
-
-            try {
-                job.awaitAll()
-            } catch (e: CancellationException) {
-                resultsChannel.close()
-                throw e
-            } finally {
-                resultsChannel.close()
-            }
-            collector.await()
         }
 
         val finalCount = foundCounter.get()
-        emit(
+        send(
             ScanProgress(
                 isRunning = false,
                 progress = 1f,
@@ -228,6 +204,8 @@ class LanScannerEngine(private val networkInfoProvider: NetworkInfoProvider) {
                 withTimeoutOrNull(timeoutMs.toLong() + 100L) {
                     InetAddress.getByName(ip).isReachable(timeoutMs)
                 } ?: false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 false
             }

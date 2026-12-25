@@ -17,8 +17,10 @@ import com.example.network.LiveNetworkInfo
 import com.example.network.NetworkInfoProvider
 import com.example.network.ScanProgress
 import com.example.network.SecurityAuditEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
 
 class NetworkRepository(
@@ -130,7 +132,7 @@ class NetworkRepository(
                 }
             }
             .collect { emit(it) }
-    }
+    }.flowOn(Dispatchers.IO)
 
     private suspend fun saveDiscoveredHost(host: DiscoveredHost, sessionId: Long): Pair<DeviceEntity, Boolean> {
         val existing = database.deviceDao().findByIp(host.ipAddress)
