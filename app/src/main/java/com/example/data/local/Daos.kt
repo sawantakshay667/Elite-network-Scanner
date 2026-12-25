@@ -31,6 +31,12 @@ interface DeviceDao {
     @Query("UPDATE discovered_devices SET isOnline = 0, responseTimeMs = -1")
     suspend fun markAllOffline()
 
+    @Query("SELECT * FROM discovered_devices WHERE lastScanSessionId = :sessionId ORDER BY isGateway DESC, ipAddress ASC")
+    fun observeDevicesBySession(sessionId: Long): Flow<List<DeviceEntity>>
+
+    @Query("SELECT * FROM discovered_devices WHERE lastScanSessionId = :sessionId ORDER BY isGateway DESC, ipAddress ASC")
+    suspend fun getDevicesBySessionSnapshot(sessionId: Long): List<DeviceEntity>
+
     @Query("DELETE FROM discovered_devices WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -43,6 +49,9 @@ interface ScanSessionDao {
     @Query("SELECT * FROM scan_sessions ORDER BY startedAt DESC LIMIT 50")
     fun observeRecentSessions(): Flow<List<ScanSessionEntity>>
 
+    @Query("SELECT * FROM scan_sessions WHERE status = 'Completed' ORDER BY startedAt DESC LIMIT 1")
+    suspend fun getLatestCompletedSession(): ScanSessionEntity?
+
     @Query("SELECT * FROM scan_sessions ORDER BY startedAt DESC")
     suspend fun getAllSessionsSnapshot(): List<ScanSessionEntity>
 
@@ -52,8 +61,29 @@ interface ScanSessionDao {
     @Update
     suspend fun updateSession(session: ScanSessionEntity)
 
+    @Query("DELETE FROM scan_sessions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("DELETE FROM scan_sessions")
     suspend fun clearAll()
+}
+
+@Dao
+interface ScanHistoryDao {
+    @Query("SELECT * FROM scan_history_devices WHERE sessionId = :sessionId ORDER BY isGateway DESC, ipAddress ASC")
+    fun observeDevicesForSession(sessionId: Long): Flow<List<ScanHistoryDeviceEntity>>
+
+    @Query("SELECT * FROM scan_history_devices WHERE sessionId = :sessionId ORDER BY isGateway DESC, ipAddress ASC")
+    suspend fun getDevicesForSessionSnapshot(sessionId: Long): List<ScanHistoryDeviceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDevice(item: ScanHistoryDeviceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<ScanHistoryDeviceEntity>)
+
+    @Query("DELETE FROM scan_history_devices WHERE sessionId = :sessionId")
+    suspend fun deleteForSession(sessionId: Long)
 }
 
 @Dao

@@ -95,6 +95,7 @@ fun DashboardScreen(
     onNavigateTopology: () -> Unit,
     onNavigateCctv: () -> Unit,
     onNavigateSettings: () -> Unit,
+    onOpenScanHistory: (ScanSessionEntity?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalSemanticColors.current
@@ -546,14 +547,21 @@ fun DashboardScreen(
         // Recent Scan History
         if (scanSessions.isNotEmpty()) {
             item {
-                SectionHeader(title = "Recent Scan History")
+                SectionHeader(
+                    title = "Recent Scan History",
+                    actionLabel = "View All",
+                    onActionClick = { onOpenScanHistory(null) }
+                )
             }
             items(scanSessions.take(4), key = { it.id }) { session ->
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_history_card_${session.id}"),
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    onClick = { onOpenScanHistory(session) }
                 ) {
                     Row(
                         modifier = Modifier
@@ -577,7 +585,7 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${formatTimestamp(session.startedAt)} • ${session.triggerSource} • ${session.onlineCount} online, ${session.newDevicesCount} new",
+                                text = "${formatTimestamp(session.startedAt)} • ${session.triggerSource} • ${session.totalFound} found, ${session.newDevicesCount} new",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Radar
@@ -96,6 +97,7 @@ fun ScannerScreen(
     onPromoteToAsset: (DeviceEntity) -> Unit,
     onPromoteToCctv: (DeviceEntity) -> Unit,
     onLaunchToolForHost: (NetworkToolType, String) -> Unit,
+    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalSemanticColors.current
@@ -147,29 +149,45 @@ fun ScannerScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "${liveNetwork.subnetCidr} • ${devices.count { it.isOnline }} online / ${devices.size} total",
+                    text = if (scanProgress.isRunning) {
+                        "${liveNetwork.subnetCidr} • Current scan: ${devices.size} found so far"
+                    } else {
+                        "${liveNetwork.subnetCidr} • Current scan: ${devices.size} device(s)"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Button(
-                onClick = if (scanProgress.isRunning) onStopScan else onStartScan,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (scanProgress.isRunning) semantic.offline else MaterialTheme.colorScheme.primary,
-                    contentColor = if (scanProgress.isRunning) Color.White else MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("scanner_toggle_scan_button")
-            ) {
-                Icon(
-                    imageVector = if (scanProgress.isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (scanProgress.isRunning) "Stop" else "Scan")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier.testTag("scanner_open_history_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = "Scan history",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Button(
+                    onClick = if (scanProgress.isRunning) onStopScan else onStartScan,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (scanProgress.isRunning) semantic.offline else MaterialTheme.colorScheme.primary,
+                        contentColor = if (scanProgress.isRunning) Color.White else MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("scanner_toggle_scan_button")
+                ) {
+                    Icon(
+                        imageVector = if (scanProgress.isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (scanProgress.isRunning) "Stop" else "Scan")
+                }
             }
         }
 
@@ -244,7 +262,7 @@ fun ScannerScreen(
             if (!liveNetwork.arpReadable) {
                 item {
                     NoticeBanner(
-                        text = "Android 10+ restricts /proc/net/arp MAC reading for apps. Discovery uses real TCP probes, reachability checks, and reverse DNS. Enter known MACs manually if needed."
+                        text = "Android 10+ restricts direct /proc/net/arp reads. This scanner uses Angry IP Scanner style ICMP ping, TCP open/RST probes, SSDP/mDNS multicast, NetBIOS (UDP 137) for hostnames/MACs, and neighbor table reads. Previous scans are saved in History."
                     )
                 }
             }
@@ -253,11 +271,15 @@ fun ScannerScreen(
                 item {
                     EmptyStatePanel(
                         icon = Icons.Outlined.Radar,
-                        title = if (devices.isEmpty()) "No Devices Discovered Yet" else "No Matching Devices",
-                        description = if (devices.isEmpty()) {
-                            "Tap Scan to discover active hosts on ${liveNetwork.subnetCidr} using real TCP and reachability probes. Only networks you are authorized to assess should be scanned."
-                        } else {
-                            "Try clearing the search query or selecting a different filter."
+                        title = when {
+                            scanProgress.isRunning -> "Scanning Local Network…"
+                            devices.isEmpty() -> "No Devices in Current Scan"
+                            else -> "No Matching Devices"
+                        },
+                        description = when {
+                            scanProgress.isRunning -> "Scanning ${liveNetwork.subnetCidr} via ICMP, TCP RST, mDNS, SSDP & NetBIOS… Previous scan results are stored in History."
+                            devices.isEmpty() -> "Tap Scan to discover active hosts on ${liveNetwork.subnetCidr}. Previous scan snapshots are stored in Scan History."
+                            else -> "Try clearing the search query or selecting a different filter."
                         },
                         actionLabel = if (devices.isEmpty() && !scanProgress.isRunning) "Start LAN Scan" else null,
                         onAction = if (devices.isEmpty() && !scanProgress.isRunning) onStartScan else null,

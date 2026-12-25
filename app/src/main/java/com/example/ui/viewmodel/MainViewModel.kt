@@ -13,6 +13,7 @@ import com.example.data.local.DeviceEntity
 import com.example.data.local.HotelAssetEntity
 import com.example.data.local.MaintenanceLogEntity
 import com.example.data.local.ReportEntity
+import com.example.data.local.ScanHistoryDeviceEntity
 import com.example.data.local.ScanSessionEntity
 import com.example.data.local.SecurityFindingEntity
 import com.example.data.local.TopologyEdgeEntity
@@ -128,13 +129,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _backupFiles = MutableStateFlow<List<File>>(reportGenerator.listBackups())
     val backupFiles: StateFlow<List<File>> = _backupFiles.asStateFlow()
 
+    private val _currentScanDevices = MutableStateFlow<List<DeviceEntity>>(emptyList())
+    val currentScanDevices: StateFlow<List<DeviceEntity>> = _currentScanDevices.asStateFlow()
+
+    private val _selectedHistorySession = MutableStateFlow<ScanSessionEntity?>(null)
+    val selectedHistorySession: StateFlow<ScanSessionEntity?> = _selectedHistorySession.asStateFlow()
+
+    private val _historyDevices = MutableStateFlow<List<ScanHistoryDeviceEntity>>(emptyList())
+    val historyDevices: StateFlow<List<ScanHistoryDeviceEntity>> = _historyDevices.asStateFlow()
+
     private var scanJob: Job? = null
+    private var historyJob: Job? = null
     private var toolJob: Job? = null
     private var cachedPublicIp: String = "Not checked"
     private var cachedIsp: String = ""
 
     init {
         refreshNetworkInfo(fetchPublicIp = true)
+        loadLatestCompletedScan()
+    }
+
+    private fun loadLatestCompletedScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = repository.getLatestCompletedSession()
+            if (latest != null) {
+                val list = repository.getDevicesBySessionSnapshot(latest.id)
+                _currentScanDevices.value = sortDevicesForDisplay(list)
+            }
+        }
+    }
+
+    private fun sortDevicesForDisplay(list: List<DeviceEntity>): List<DeviceEntity> {
+        return list.sortedWith(
+            compareByDescending<DeviceEntity> { it.isGateway }
+                .thenByDescending { it.isLocalDevice }
+                .thenBy { com.example.network.NetworkInfoProvider.ipToLong(it.ipAddress) ?: Long.MAX_VALUE }
+        )
+    }
+
+    fun openHistorySession(session: ScanSessionEntity) {
+        _selectedHistorySession.value = session
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch(Dispatchers.IO) {
+            repository.observeScanHistoryDevices(session.id).collect { list ->
+                _historyDevices.value = list.sortedWith(
+                    compareByDescending<ScanHistoryDeviceEntity> { it.isGateway }
+                        .thenByDescending { it.isLocalDevice }
+                        .thenBy { com.example.network.NetworkInfoProvider.ipToLong(it.ipAddress) ?: Long.MAX_VALUE }
+                )
+            }
+        }
+    }
+
+    fun clearSelectedHistorySession() {
+        historyJob?.cancel()
+        historyJob = null
+        _selectedHistorySession.value = null
+        _historyDevices.value = emptyList()
+    }
+
+    fun deleteHistorySession(sessionId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteScanSession(sessionId)
+            if (_selectedHistorySession.value?.id == sessionId) {
+                clearSelectedHistorySession()
+            }
+            _toastMessage.value = "Scan history entry deleted"
+        }
     }
 
     fun clearToast() {
@@ -160,6 +221,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startNetworkScan() {
         if (_scanProgress.value.isRunning) return
         refreshNetworkInfo(fetchPublicIp = false)
+        // Immediately isolate the current scan view: previous scan devices live in Scan History only
+        _currentScanDevices.value = emptyList()
         val prefs = preferences.value
         scanJob = viewModelScope.launch {
             try {
@@ -171,6 +234,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (prefs.notifyNewDevices && newOnes.isNotEmpty()) {
                             DeviceNotifier.notifyNewDevices(getApplication(), newOnes)
                         }
+                    },
+                    onHostPersisted = { _, device ->
+                        val current = _currentScanDevices.value
+                        val updated = current.filterNot { it.ipAddress == device.ipAddress } + device
+                        _currentScanDevices.value = sortDevicesForDisplay(updated)
                     }
                 ).collect { progress ->
                     _scanProgress.value = progress
@@ -202,6 +270,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDevice(device: DeviceEntity) {
         viewModelScope.launch {
             repository.updateDevice(device)
+            val current = _currentScanDevices.value
+            if (current.any { it.id == device.id || it.ipAddress == device.ipAddress }) {
+                _currentScanDevices.value = sortDevicesForDisplay(
+                    current.map { if (it.id == device.id || it.ipAddress == device.ipAddress) device else it }
+                )
+            }
             _toastMessage.value = "Updated ${device.displayName}"
         }
     }
@@ -209,6 +283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDevice(id: Long) {
         viewModelScope.launch {
             repository.deleteDevice(id)
+            _currentScanDevices.value = _currentScanDevices.value.filterNot { it.id == id }
             _toastMessage.value = "Device removed from inventory"
         }
     }

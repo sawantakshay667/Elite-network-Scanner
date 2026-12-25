@@ -8,6 +8,7 @@ import com.example.data.local.DeviceEntity
 import com.example.data.local.HotelAssetEntity
 import com.example.data.local.MaintenanceLogEntity
 import com.example.data.local.ReportEntity
+import com.example.data.local.ScanHistoryDeviceEntity
 import com.example.data.local.ScanSessionEntity
 import com.example.data.local.SecurityFindingEntity
 import com.example.data.local.TopologyEdgeEntity
@@ -40,6 +41,25 @@ class NetworkRepository(
     val reports: Flow<List<ReportEntity>> = database.reportDao().observeReports()
     val cloudSyncQueue: Flow<List<CloudSyncQueueEntity>> = database.cloudSyncDao().observeQueue()
 
+    fun observeScanHistoryDevices(sessionId: Long): Flow<List<ScanHistoryDeviceEntity>> =
+        database.scanHistoryDao().observeDevicesForSession(sessionId)
+
+    suspend fun getHistoryDevicesSnapshot(sessionId: Long): List<ScanHistoryDeviceEntity> =
+        database.scanHistoryDao().getDevicesForSessionSnapshot(sessionId)
+
+    suspend fun getLatestCompletedSession(): ScanSessionEntity? =
+        database.scanSessionDao().getLatestCompletedSession()
+
+    fun observeDevicesBySession(sessionId: Long): Flow<List<DeviceEntity>> =
+        database.deviceDao().observeDevicesBySession(sessionId)
+
+    suspend fun getDevicesBySessionSnapshot(sessionId: Long): List<DeviceEntity> =
+        database.deviceDao().getDevicesBySessionSnapshot(sessionId)
+
+    suspend fun deleteScanSession(sessionId: Long) {
+        database.scanSessionDao().deleteById(sessionId)
+    }
+
     fun observeMaintenanceForAsset(assetId: Long): Flow<List<MaintenanceLogEntity>> =
         database.maintenanceLogDao().observeLogsForAsset(assetId)
 
@@ -49,14 +69,16 @@ class NetworkRepository(
     suspend fun fetchPublicIpDetails(): Pair<String, String> = networkInfoProvider.fetchPublicIpDetails()
 
     /**
-     * Executes a real LAN scan, upserts discovered devices into Room, tracks new/disappeared
-     * devices, records a ScanSession history entry, and returns the live progress Flow.
+     * Executes a real LAN scan, stores an immutable snapshot of every discovered host in
+     * scan_history_devices for this session, updates persistent device metadata profiles,
+     * records a ScanSession history entry, and returns the live progress Flow.
      */
     fun performLanScan(
         timeoutMs: Int,
         concurrency: Int,
         triggerSource: String = "Manual",
         onNewDevicesFound: ((List<DeviceEntity>) -> Unit)? = null,
+        onHostPersisted: ((Long, DeviceEntity) -> Unit)? = null,
     ): Flow<ScanProgress> = flow {
         val info = networkInfoProvider.readLiveNetworkInfo()
         val startTime = System.currentTimeMillis()
@@ -71,29 +93,60 @@ class NetworkRepository(
             )
         )
 
-        val discoveredIps = mutableListOf<String>()
+        emit(
+            ScanProgress(
+                isRunning = true,
+                progress = 0f,
+                statusMessage = "Starting LAN scan on ${info.subnetCidr}…",
+                activeSessionId = sessionId,
+            )
+        )
+
+        val discoveredIps = linkedSetOf<String>()
+        val sessionDevices = mutableListOf<DeviceEntity>()
         val newlyDetected = mutableListOf<DeviceEntity>()
 
         lanScannerEngine.scanSubnet(timeoutMs = timeoutMs, concurrency = concurrency)
             .onEach { progress ->
                 val host = progress.latestHost
-                if (host != null) {
+                if (host != null && discoveredIps.add(host.ipAddress)) {
                     val saved = saveDiscoveredHost(host, sessionId)
-                    discoveredIps.add(host.ipAddress)
+                    sessionDevices.add(saved.first)
                     if (saved.second) {
                         newlyDetected.add(saved.first)
                     }
+                    // Save immutable snapshot for Scan History
+                    database.scanHistoryDao().insertDevice(
+                        ScanHistoryDeviceEntity(
+                            sessionId = sessionId,
+                            ipAddress = saved.first.ipAddress,
+                            displayName = saved.first.displayName,
+                            macAddress = saved.first.macAddress,
+                            hostname = saved.first.hostname,
+                            vendor = saved.first.vendor,
+                            category = saved.first.category,
+                            department = saved.first.department,
+                            isTrusted = saved.first.isTrusted,
+                            isNew = saved.second,
+                            isGateway = saved.first.isGateway,
+                            isLocalDevice = saved.first.isLocalDevice,
+                            openPorts = saved.first.openPorts,
+                            responseTimeMs = saved.first.responseTimeMs,
+                            discoveryMethod = saved.first.discoveryMethod,
+                            detectedAt = saved.first.lastDetectedAt,
+                        )
+                    )
+                    onHostPersisted?.invoke(sessionId, saved.first)
                 }
                 if (progress.completed) {
                     if (discoveredIps.isNotEmpty()) {
-                        database.deviceDao().markOfflineExcept(discoveredIps)
+                        database.deviceDao().markOfflineExcept(discoveredIps.toList())
                     } else {
                         database.deviceDao().markAllOffline()
                     }
-                    val allDevices = database.deviceDao().getAllDevicesSnapshot()
-                    val online = allDevices.count { it.isOnline }
-                    val offline = allDevices.count { !it.isOnline }
-                    val unknown = allDevices.count { it.isOnline && !it.isTrusted && it.category == "Unknown" }
+                    val allProfiles = database.deviceDao().getAllDevicesSnapshot()
+                    val offlineProfilesCount = allProfiles.count { !it.isOnline }
+                    val unknownInSession = sessionDevices.count { !it.isTrusted && it.category == "Unknown" }
 
                     database.scanSessionDao().updateSession(
                         ScanSessionEntity(
@@ -103,11 +156,11 @@ class NetworkRepository(
                             ssid = info.ssid,
                             subnetCidr = info.subnetCidr,
                             gatewayIp = info.gatewayIp,
-                            totalFound = allDevices.size,
-                            onlineCount = online,
-                            offlineCount = offline,
+                            totalFound = sessionDevices.size,
+                            onlineCount = sessionDevices.size,
+                            offlineCount = offlineProfilesCount,
                             newDevicesCount = newlyDetected.size,
-                            unknownCount = unknown,
+                            unknownCount = unknownInSession,
                             triggerSource = triggerSource,
                             status = "Completed"
                         )
@@ -125,13 +178,16 @@ class NetworkRepository(
                             ssid = info.ssid,
                             subnetCidr = info.subnetCidr,
                             gatewayIp = info.gatewayIp,
+                            totalFound = sessionDevices.size,
+                            onlineCount = sessionDevices.size,
+                            newDevicesCount = newlyDetected.size,
                             triggerSource = triggerSource,
                             status = "Failed: ${progress.error.take(60)}"
                         )
                     )
                 }
             }
-            .collect { emit(it) }
+            .collect { emit(it.copy(activeSessionId = sessionId)) }
     }.flowOn(Dispatchers.IO)
 
     private suspend fun saveDiscoveredHost(host: DiscoveredHost, sessionId: Long): Pair<DeviceEntity, Boolean> {

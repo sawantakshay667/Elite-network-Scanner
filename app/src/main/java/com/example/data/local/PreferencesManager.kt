@@ -23,7 +23,7 @@ data class AppPreferences(
     val cloudEndpointLabel: String = "Optional Firebase / S3 (Not Linked)",
     val cloudAutoBackup: Boolean = false,
     val scanTimeoutMs: Int = 350,
-    val scanConcurrency: Int = 32,
+    val scanConcurrency: Int = 48,
 )
 
 class PreferencesManager(private val context: Context) {
@@ -51,7 +51,7 @@ class PreferencesManager(private val context: Context) {
             cloudEndpointLabel = prefs[Keys.CLOUD_ENDPOINT] ?: "Optional Cloud Backup (Offline Mode)",
             cloudAutoBackup = prefs[Keys.CLOUD_AUTO_BACKUP] ?: false,
             scanTimeoutMs = prefs[Keys.SCAN_TIMEOUT_MS] ?: 350,
-            scanConcurrency = prefs[Keys.SCAN_CONCURRENCY] ?: 32,
+            scanConcurrency = prefs[Keys.SCAN_CONCURRENCY] ?: 48,
         )
     }
 

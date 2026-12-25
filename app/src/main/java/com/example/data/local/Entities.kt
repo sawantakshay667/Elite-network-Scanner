@@ -95,6 +95,38 @@ data class ScanSessionEntity(
     val status: String = "Completed",
 )
 
+@Entity(
+    tableName = "scan_history_devices",
+    foreignKeys = [
+        ForeignKey(
+            entity = ScanSessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sessionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("sessionId"), Index("ipAddress")]
+)
+data class ScanHistoryDeviceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val ipAddress: String,
+    val displayName: String,
+    val macAddress: String = "",
+    val hostname: String = "",
+    val vendor: String = "",
+    val category: String = "Unknown",
+    val department: String = "",
+    val isTrusted: Boolean = false,
+    val isNew: Boolean = false,
+    val isGateway: Boolean = false,
+    val isLocalDevice: Boolean = false,
+    val openPorts: String = "",
+    val responseTimeMs: Long = -1L,
+    val discoveryMethod: String = "",
+    val detectedAt: Long = System.currentTimeMillis(),
+)
+
 @Entity(tableName = "departments")
 data class DepartmentEntity(
     @PrimaryKey val name: String,

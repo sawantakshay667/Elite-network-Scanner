@@ -50,6 +50,7 @@ import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.hotel.HotelItScreen
 import com.example.ui.reports.ReportsScreen
 import com.example.ui.scanner.ScannerScreen
+import com.example.ui.subscreens.ScanHistoryScreen
 import com.example.ui.subscreens.SecurityAuditScreen
 import com.example.ui.subscreens.SettingsScreen
 import com.example.ui.subscreens.TopologyScreen
@@ -69,13 +70,16 @@ enum class MainTab(
     REPORTS("Reports", Icons.Filled.Description, Icons.Outlined.Description),
 }
 
-enum class SubScreen { NONE, SECURITY_AUDIT, TOPOLOGY, SETTINGS }
+enum class SubScreen { NONE, SECURITY_AUDIT, TOPOLOGY, SETTINGS, SCAN_HISTORY }
 
 @Composable
 fun EliteScannerAppShell(viewModel: MainViewModel) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val liveNetwork by viewModel.liveNetwork.collectAsStateWithLifecycle()
     val devices by viewModel.devices.collectAsStateWithLifecycle()
+    val currentScanDevices by viewModel.currentScanDevices.collectAsStateWithLifecycle()
+    val selectedHistorySession by viewModel.selectedHistorySession.collectAsStateWithLifecycle()
+    val historyDevices by viewModel.historyDevices.collectAsStateWithLifecycle()
     val scanSessions by viewModel.scanSessions.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
     val departments by viewModel.departments.collectAsStateWithLifecycle()
@@ -221,11 +225,23 @@ fun EliteScannerAppShell(viewModel: MainViewModel) {
                             onRestoreBackup = viewModel::restoreFromBackup,
                             onBack = { subScreen = SubScreen.NONE }
                         )
+                        SubScreen.SCAN_HISTORY -> ScanHistoryScreen(
+                            sessions = scanSessions,
+                            selectedSession = selectedHistorySession,
+                            historyDevices = historyDevices,
+                            onSelectSession = viewModel::openHistorySession,
+                            onClearSelectedSession = viewModel::clearSelectedHistorySession,
+                            onDeleteSession = viewModel::deleteHistorySession,
+                            onBack = {
+                                viewModel.clearSelectedHistorySession()
+                                subScreen = SubScreen.NONE
+                            }
+                        )
                         SubScreen.NONE -> when (currentTab) {
                             MainTab.DASHBOARD -> DashboardScreen(
                                 hotelName = prefs.hotelName,
                                 liveNetwork = liveNetwork,
-                                devices = devices,
+                                devices = currentScanDevices,
                                 scanSessions = scanSessions,
                                 scanProgress = scanProgress,
                                 onStartScan = viewModel::startNetworkScan,
@@ -242,11 +258,19 @@ fun EliteScannerAppShell(viewModel: MainViewModel) {
                                     hotelInitialTab = 2
                                     currentTab = MainTab.HOTEL_IT
                                 },
-                                onNavigateSettings = { subScreen = SubScreen.SETTINGS }
+                                onNavigateSettings = { subScreen = SubScreen.SETTINGS },
+                                onOpenScanHistory = { session ->
+                                    if (session != null) {
+                                        viewModel.openHistorySession(session)
+                                    } else {
+                                        viewModel.clearSelectedHistorySession()
+                                    }
+                                    subScreen = SubScreen.SCAN_HISTORY
+                                }
                             )
                             MainTab.SCANNER -> ScannerScreen(
                                 liveNetwork = liveNetwork,
-                                devices = devices,
+                                devices = currentScanDevices,
                                 departments = departments,
                                 scanProgress = scanProgress,
                                 initialQuery = scannerInitialQuery,
@@ -260,6 +284,10 @@ fun EliteScannerAppShell(viewModel: MainViewModel) {
                                     toolPrefillTarget = target
                                     viewModel.selectTool(tool)
                                     currentTab = MainTab.TOOLS
+                                },
+                                onOpenHistory = {
+                                    viewModel.clearSelectedHistorySession()
+                                    subScreen = SubScreen.SCAN_HISTORY
                                 }
                             )
                             MainTab.HOTEL_IT -> HotelItScreen(

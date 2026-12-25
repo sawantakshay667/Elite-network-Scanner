@@ -16,7 +16,7 @@ class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesManager: PreferencesManager = PreferencesManager(application)
     val networkInfoProvider: NetworkInfoProvider = NetworkInfoProvider(application)
-    val lanScannerEngine: LanScannerEngine = LanScannerEngine(networkInfoProvider)
+    val lanScannerEngine: LanScannerEngine = LanScannerEngine(application, networkInfoProvider)
     val networkToolsEngine: NetworkToolsEngine = NetworkToolsEngine(networkInfoProvider)
     val securityAuditEngine: SecurityAuditEngine = SecurityAuditEngine()
     val reportGenerator: ReportGenerator = ReportGenerator(application)

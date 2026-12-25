@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
     entities = [
         DeviceEntity::class,
         ScanSessionEntity::class,
+        ScanHistoryDeviceEntity::class,
         DepartmentEntity::class,
         HotelAssetEntity::class,
         MaintenanceLogEntity::class,
@@ -22,12 +24,13 @@ import kotlinx.coroutines.launch
         ReportEntity::class,
         CloudSyncQueueEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun deviceDao(): DeviceDao
     abstract fun scanSessionDao(): ScanSessionDao
+    abstract fun scanHistoryDao(): ScanHistoryDao
     abstract fun departmentDao(): DepartmentDao
     abstract fun hotelAssetDao(): HotelAssetDao
     abstract fun maintenanceLogDao(): MaintenanceLogDao
@@ -40,6 +43,37 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scan_history_devices` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` INTEGER NOT NULL,
+                        `ipAddress` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `macAddress` TEXT NOT NULL,
+                        `hostname` TEXT NOT NULL,
+                        `vendor` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `department` TEXT NOT NULL,
+                        `isTrusted` INTEGER NOT NULL,
+                        `isNew` INTEGER NOT NULL,
+                        `isGateway` INTEGER NOT NULL,
+                        `isLocalDevice` INTEGER NOT NULL,
+                        `openPorts` TEXT NOT NULL,
+                        `responseTimeMs` INTEGER NOT NULL,
+                        `discoveryMethod` TEXT NOT NULL,
+                        `detectedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`sessionId`) REFERENCES `scan_sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scan_history_devices_sessionId` ON `scan_history_devices` (`sessionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scan_history_devices_ipAddress` ON `scan_history_devices` (`ipAddress`)")
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -54,6 +88,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 "elite_network_scanner.db"
             )
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(object : Callback() {
                     override fun onCreate(sqliteDb: SupportSQLiteDatabase) {
                         super.onCreate(sqliteDb)
