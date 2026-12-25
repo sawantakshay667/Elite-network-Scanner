@@ -478,6 +478,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toolState.value = ToolUiState(selectedTool = tool)
     }
 
+    fun cancelTool() {
+        toolJob?.cancel()
+        toolJob = null
+        _toolState.value = _toolState.value.copy(
+            isRunning = false,
+            outputText = _toolState.value.outputText.ifBlank { "Stopped by user." }
+        )
+    }
+
     fun runTool(
         tool: NetworkToolType,
         target: String = "",
@@ -486,14 +495,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         toolJob?.cancel()
         toolJob = viewModelScope.launch {
-            _toolState.value = _toolState.value.copy(isRunning = true, error = null, outputText = "", portResults = emptyList(), speedResult = null, latencyStats = null, subnetResult = null)
+            _toolState.value = ToolUiState(selectedTool = tool, isRunning = true)
+            val fallbackHost = _liveNetwork.value.gatewayIp.takeIf { it != "Unavailable" } ?: "8.8.8.8"
             try {
                 when (tool) {
                     NetworkToolType.PING -> {
-                        val out = toolsEngine.runPing(target.ifBlank { _liveNetwork.value.gatewayIp }, secondary.toIntOrNull() ?: 4)
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: fallbackHost
+                        val out = toolsEngine.runPing(effectiveTarget, secondary.toIntOrNull() ?: 4)
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.PORT_SCAN -> {
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: fallbackHost
                         val ports = when (portPreset) {
                             "CCTV" -> NetworkToolsEngine.CCTV_PORTS
                             "Custom" -> parseCustomPorts(secondary)
@@ -503,24 +515,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _toolState.value = _toolState.value.copy(isRunning = false, error = "Enter valid ports (e.g. 22,80,443 or 80-90).")
                             return@launch
                         }
-                        val results = toolsEngine.scanPorts(target.ifBlank { _liveNetwork.value.gatewayIp }, ports)
+                        val results = toolsEngine.scanPorts(effectiveTarget, ports)
                         val openCount = results.count { it.isOpen }
+                        val closedCount = results.count { it.state == "CLOSED" }
+                        val filteredCount = results.count { it.state == "FILTERED" }
                         _toolState.value = _toolState.value.copy(
                             isRunning = false,
                             portResults = results,
-                            outputText = "Scanned ${results.size} port(s) on $target — $openCount open."
+                            outputText = "Scanned ${results.size} port(s) on $effectiveTarget — $openCount open, $closedCount closed (RST), $filteredCount filtered."
                         )
                     }
                     NetworkToolType.TRACEROUTE -> {
-                        val out = toolsEngine.runTraceroute(target.ifBlank { "8.8.8.8" }, secondary.toIntOrNull() ?: 12)
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: "8.8.8.8"
+                        val out = toolsEngine.runTraceroute(effectiveTarget, secondary.toIntOrNull() ?: 12)
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.DNS_LOOKUP -> {
-                        val out = toolsEngine.dnsLookup(target.ifBlank { "google.com" })
+                        val out = toolsEngine.dnsLookup(target.trim().ifBlank { "google.com" })
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.REVERSE_DNS -> {
-                        val out = toolsEngine.reverseDnsLookup(target.ifBlank { _liveNetwork.value.gatewayIp })
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: fallbackHost
+                        val out = toolsEngine.reverseDnsLookup(effectiveTarget)
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.PUBLIC_IP -> {
@@ -534,7 +550,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     NetworkToolType.SUBNET_CALC -> {
                         val parts = target.trim().split("/")
-                        val ip = parts.firstOrNull()?.ifBlank { _liveNetwork.value.localIp } ?: "192.168.1.1"
+                        val ip = parts.firstOrNull()?.takeIf { it.isNotBlank() && it != "Unavailable" }
+                            ?: _liveNetwork.value.localIp.takeIf { it != "Unavailable" }
+                            ?: "192.168.1.1"
                         val prefix = parts.getOrNull(1)?.toIntOrNull() ?: secondary.toIntOrNull() ?: _liveNetwork.value.prefixLength
                         val calc = toolsEngine.calculateSubnet(ip, prefix)
                         if (calc == null) {
@@ -552,7 +570,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.LATENCY_TEST -> {
-                        val stats = toolsEngine.runLatencyTest(target.ifBlank { _liveNetwork.value.gatewayIp }, secondary.toIntOrNull() ?: 8)
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: fallbackHost
+                        val stats = toolsEngine.runLatencyTest(effectiveTarget, secondary.toIntOrNull() ?: 8)
                         _toolState.value = _toolState.value.copy(isRunning = false, latencyStats = stats)
                     }
                     NetworkToolType.WIFI_INFO -> {
@@ -560,10 +579,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                     NetworkToolType.HOSTNAME_LOOKUP -> {
-                        val out = toolsEngine.hostnameLookup(target.ifBlank { _liveNetwork.value.gatewayIp })
+                        val effectiveTarget = target.trim().takeIf { it.isNotBlank() && it != "Unavailable" } ?: fallbackHost
+                        val out = toolsEngine.hostnameLookup(effectiveTarget)
                         _toolState.value = _toolState.value.copy(isRunning = false, outputText = out)
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 _toolState.value = _toolState.value.copy(isRunning = false, error = e.localizedMessage ?: "Tool execution error")
             }

@@ -30,10 +30,12 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Troubleshoot
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +74,7 @@ fun ToolsScreen(
     prefillTarget: String = "",
     onSelectTool: (NetworkToolType) -> Unit,
     onRunTool: (NetworkToolType, String, String, String) -> Unit,
+    onCancelTool: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalSemanticColors.current
@@ -101,7 +104,7 @@ fun ToolsScreen(
             }
         )
     }
-    var portPreset by remember { mutableStateOf("Common") }
+    var portPreset by remember(selected) { mutableStateOf("Common") }
 
     val needsTarget = selected !in setOf(
         NetworkToolType.PUBLIC_IP,
@@ -295,9 +298,18 @@ fun ToolsScreen(
                     }
 
                     Button(
-                        onClick = { onRunTool(selected, targetInput, secondaryInput, portPreset) },
-                        enabled = !toolState.isRunning && (!needsTarget || targetInput.isNotBlank()),
+                        onClick = {
+                            if (toolState.isRunning) {
+                                onCancelTool()
+                            } else {
+                                onRunTool(selected, targetInput, secondaryInput, portPreset)
+                            }
+                        },
+                        enabled = toolState.isRunning || (!needsTarget || targetInput.isNotBlank()),
                         shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (toolState.isRunning) semantic.offline else MaterialTheme.colorScheme.primary
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -305,12 +317,14 @@ fun ToolsScreen(
                     ) {
                         if (toolState.isRunning) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Running ${selected.title}…")
+                            Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Stop ${selected.title}")
                         } else {
                             Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -386,6 +400,11 @@ fun ToolsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Text(
+                            text = "Method: ${stats.method}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -482,12 +501,26 @@ fun ToolsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = semantic.online
                                 )
+                            } else if (result.state == "CLOSED" && result.latencyMs >= 0) {
+                                Text(
+                                    text = "TCP RST reply in ${result.latencyMs} ms (host reachable)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                         StatusPill(
-                            label = if (result.isOpen) "OPEN" else "CLOSED",
-                            color = if (result.isOpen) semantic.online else MaterialTheme.colorScheme.onSurfaceVariant,
-                            backgroundColor = if (result.isOpen) semantic.onlineBg else MaterialTheme.colorScheme.surfaceVariant,
+                            label = result.state,
+                            color = when {
+                                result.isOpen -> semantic.online
+                                result.state == "FILTERED" -> semantic.warning
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            backgroundColor = when {
+                                result.isOpen -> semantic.onlineBg
+                                result.state == "FILTERED" -> semantic.warningBg
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
                             dotVisible = false
                         )
                     }

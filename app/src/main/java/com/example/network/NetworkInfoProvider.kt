@@ -128,7 +128,17 @@ class NetworkInfoProvider(private val context: Context) {
         val nearbyOk = hasNearbyWifiPermission()
         val notifOk = hasNotificationPermission()
 
-        val activeNetwork = cm?.activeNetwork
+        val defaultNetwork = cm?.activeNetwork
+        val defaultCaps = defaultNetwork?.let { cm.getNetworkCapabilities(it) }
+        val activeNetwork = if (defaultCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+            cm.allNetworks.firstOrNull { net ->
+                val c = cm.getNetworkCapabilities(net)
+                c != null && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            } ?: defaultNetwork
+        } else {
+            defaultNetwork
+        }
         val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val linkProps = activeNetwork?.let { cm.getLinkProperties(it) }
 

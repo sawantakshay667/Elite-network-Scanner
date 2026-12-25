@@ -317,7 +317,8 @@ fun EliteScannerAppShell(viewModel: MainViewModel) {
                                     toolPrefillTarget = ""
                                     viewModel.selectTool(tool)
                                 },
-                                onRunTool = viewModel::runTool
+                                onRunTool = viewModel::runTool,
+                                onCancelTool = viewModel::cancelTool
                             )
                             MainTab.REPORTS -> ReportsScreen(
                                 hotelName = prefs.hotelName,
